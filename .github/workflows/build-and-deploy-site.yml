@@ -28,25 +28,46 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Setup Hugo Extended
-        uses: peaceiris/actions-hugo@v3
-        with:
-          hugo-version: '0.158.0'
-          extended: true
+      # Builds must use this Hugo: call hugo directly, not via npm run/npx (hugo-extended downloads its own).
+      - name: Install Hugo
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.packages["node_modules/hugo-extended"].version // ""' package-lock.json)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::package-lock.json has no exact hugo-extended version: '${version}'"
+            exit 1
+          fi
+          archive="hugo_extended_${version}_linux-amd64.tar.gz"
+          checksums="hugo_${version}_checksums.txt"
+          release="https://github.com/gohugoio/hugo/releases/download/v${version}"
+          mkdir -p "${RUNNER_TEMP}/hugo/bin"
+          cd "${RUNNER_TEMP}/hugo"
+          curl -fsSL --retry 3 -o "$archive" "${release}/${archive}"
+          curl -fsSL --retry 3 -o "$checksums" "${release}/${checksums}"
+          expected="$(awk -v f="$archive" '$2 == f' "$checksums")"
+          if [ "$(printf '%s\n' "$expected" | grep -c .)" -ne 1 ]; then
+            echo "::error::${checksums} has no single entry for ${archive}"
+            exit 1
+          fi
+          printf '%s\n' "$expected" | sha256sum -c -
+          tar -xzf "$archive" -C bin hugo
+          echo "${RUNNER_TEMP}/hugo/bin" >> "$GITHUB_PATH"
 
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
           node-version: '22'
 
-      - name: Setup site dependencies
-        run: make setup
+      # --ignore-scripts also skips hugo-extended's postinstall download; Hugo comes from the step above.
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts
 
       # Production build. The GitHub Pages base URL is per-fork, so it is passed here directly
       # rather than baked into config or the standardized scripts.
       # Mirrors 'npm run build:production' (hugo --cleanDestinationDir --minify --gc).
       - name: Build site
         run: |
+          hugo version
           BASE_URL="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
           hugo --cleanDestinationDir --gc --minify --baseURL "${BASE_URL}"
 
